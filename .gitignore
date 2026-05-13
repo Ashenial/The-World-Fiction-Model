@@ -1,0 +1,32 @@
+# Python cache and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local secrets
+.env
+.streamlit/secrets.toml
+
+# Editor settings
+.vscode/
+.idea/
+
+# Local runtime files
+temp_*.json
+temp_import.json
+
+# Local project exports and saves
+projects/
+
+# Optional local vector store directories
+.chroma/
+chroma/
+
+# OS files
+.DS_Store
+Thumbs.db

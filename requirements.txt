@@ -1,0 +1,25 @@
+# Web UI 与基础配置
+streamlit>=1.30.0
+python-dotenv>=1.0.0
+
+# 数据模型与配置管理 (要求 V2 版本)
+pydantic>=2.5.0
+pydantic-settings>=2.1.0
+
+# LangChain 现代生态 (0.2.x / 0.3.x 标准)
+langchain-core>=0.2.0
+langchain-openai>=0.1.0
+langchain-huggingface>=0.0.3
+langchain-chroma>=0.1.0
+langchain-google-genai>=1.0.0
+
+# 本地模型运行依赖 (HuggingFace / PyTorch)
+transformers>=4.38.0
+torch>=2.0.0
+
+# 记忆和存储
+chromadb
+faiss-cpu
+
+# 工具
+rich
