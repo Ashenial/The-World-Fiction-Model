@@ -379,6 +379,34 @@ class KnowledgeGraph:
 
         return mentioned
 
+    def get_relevant_context(self, text: str, depth: int = 2, limit: int = 8) -> str:
+        """按文本中提及的实体召回图谱事实，返回可直接拼进 Prompt 的上下文"""
+        mentioned = self.entities_mentioned_in(text)
+        if not mentioned:
+            return "无相关图谱事实"
+
+        facts: List[str] = []
+        seen = set()
+
+        for entity in mentioned:
+            for fact in self.related_facts(entity.id, depth=depth):
+                if fact in seen:
+                    continue
+                facts.append(fact)
+                seen.add(fact)
+                if len(facts) >= limit:
+                    break
+            if len(facts) >= limit:
+                break
+
+        if not facts:
+            return "无相关图谱事实"
+
+        graph_summary = "相关图谱事实：\n"
+        for index, fact in enumerate(facts, 1):
+            graph_summary += f"{index}. {fact}\n"
+        return graph_summary
+
     def sync_from_managers(
         self,
         world_manager: Any,

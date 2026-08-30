@@ -29,6 +29,9 @@ class PlotSystem:
             
             相关记忆：
             {relevant_memories}
+
+            相关图谱事实：
+            {graph_context}
             
             请生成一个符合世界设定和人物性格的情节发展，包括：
             1. 情节概述
@@ -39,7 +42,15 @@ class PlotSystem:
             情节应该符合世界规则，并且考虑到人物的性格、目标和关系。"""
         )
     
-    def generate_plot(self, world_context: str, character_context: str, existing_plot: str = "", relevant_memories: str = "", style: str = "default") -> str:
+    def generate_plot(
+        self,
+        world_context: str,
+        character_context: str,
+        existing_plot: str = "",
+        relevant_memories: str = "",
+        graph_context: str = "",
+        style: str = "default",
+    ) -> str:
         """生成情节"""
         style_prompt = self.style_manager.get_style_prompt(style)
         prompt = self.plot_template.format(
@@ -47,7 +58,8 @@ class PlotSystem:
             world_context=world_context,
             character_context=character_context,
             existing_plot=existing_plot,
-            relevant_memories=relevant_memories
+            relevant_memories=relevant_memories,
+            graph_context=graph_context or "无相关图谱事实",
         )
         
         response = self.llm.generate(prompt)

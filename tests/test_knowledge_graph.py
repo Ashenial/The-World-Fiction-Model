@@ -238,6 +238,22 @@ class TestGraphQueries(unittest.TestCase):
     def test_entities_mentioned_in_empty_text(self):
         self.assertEqual(self.graph.entities_mentioned_in(""), [])
 
+    def test_get_relevant_context_from_mentions(self):
+        context = self.graph.get_relevant_context("林越要和师尊重查天裂之战")
+
+        self.assertIn("相关图谱事实：", context)
+        self.assertIn("林越 -[师徒]-> 玄机子 @ 第1章", context)
+        self.assertIn("玄机子 -[参与]-> 天裂之战 @ 第3章", context)
+
+    def test_get_relevant_context_deduplicates_and_limits(self):
+        context = self.graph.get_relevant_context("林越、苏璃与玄机子", limit=2)
+
+        facts = [line for line in context.splitlines() if line[:1].isdigit()]
+        self.assertEqual(len(facts), 2)
+
+    def test_get_relevant_context_without_mentions(self):
+        self.assertEqual(self.graph.get_relevant_context("陌生人走进城中"), "无相关图谱事实")
+
     def test_stats(self):
         stats = self.graph.stats()
 

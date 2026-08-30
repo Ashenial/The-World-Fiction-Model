@@ -427,11 +427,15 @@ elif page == "情节构思":
             
             if st.button("🪄 生成情节"):
                 with st.spinner("AI 正在构思中，请稍候..."):
-                    relevant_memories = memory_system.get_relevant_memories(plot_prompt)
+                    retrieval_query = "\n".join(
+                        [selected_world, *selected_characters, existing_plot, plot_prompt]
+                    )
+                    relevant_memories = memory_system.get_relevant_memories(retrieval_query)
+                    graph_context = knowledge_graph.get_relevant_context(retrieval_query)
                     plot = plot_system.generate_plot(
                         world_context=world_context, character_context=character_context,
                         existing_plot=existing_plot, relevant_memories=relevant_memories,
-                        style=selected_style
+                        graph_context=graph_context, style=selected_style
                     )
                     st.subheader("📜 生成的情节")
                     st.write(plot)

@@ -8,8 +8,8 @@
 
 - `Streamlit` 应用可以启动。
 - 自动化测试可以直接通过 `pytest -q` 运行。
-- 当前离线测试共 `98` 条，全部通过。
-- 已验证的离线范围包括：世界管理、人物管理、记忆系统、项目存档导入导出、文档解析（使用测试替身）、知识图谱（纯离线）。
+- 当前离线测试共 `103` 条，全部通过。
+- 已验证的离线范围包括：世界管理、人物管理、记忆系统、项目存档导入导出、文档解析（使用测试替身）、知识图谱（纯离线）、情节生成 Prompt 组装。
 
 还没有被这轮离线测试覆盖的部分：
 
@@ -27,6 +27,7 @@
 - 文档解析导入（`.txt` / `.md` / `.docx`），自动提取世界观、人物与写作风格
 - 知识图谱：实体与关系的维护、多跳查询、最短路径，随 JSON 存档一并持久化
 - 文档解析后自动把世界与人物同步进图谱，可选让 AI 抽取关系三元组
+- 混合检索：情节生成前会用当前世界、参与人物、前情和要求同时召回向量记忆与图谱事实
 - 项目 JSON 导出、导入、本地保存与加载
 - Streamlit 多页面界面
 
@@ -105,11 +106,13 @@ world_fiction_model/
   world.py
 tests/
   conftest.py
+  test_app.py
   test_character.py
   test_document_parser.py
   test_doubles.py
   test_knowledge_graph.py
   test_memory.py
+  test_plot.py
   test_storage.py
   test_world.py
 ```
@@ -127,8 +130,6 @@ tests/
 
 如果继续开发，建议按这个顺序推进：
 
-1. 让 LLM 从文本中自动抽取三元组并写入图谱，复用 `KnowledgeGraph.add_fact()`。
-2. 混合检索：向量召回 + 图谱邻居扩展，让情节生成看到结构化事实。
-3. 用图谱重写 `MemorySystem.check_consistency()`，给出真正的冲突判定。
-4. 把 `app.py` 中的表单解析与页面流程抽成可测试的纯函数。
-5. 增加类型检查和 lint 基线（`ruff` / `pyright` / CI）。
+1. 用图谱重写 `MemorySystem.check_consistency()`，给出真正的冲突判定。
+2. 把 `app.py` 中的表单解析与页面流程抽成可测试的纯函数。
+3. 增加类型检查和 lint 基线（`ruff` / `pyright` / CI）。
