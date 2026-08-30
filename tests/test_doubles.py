@@ -11,6 +11,26 @@ class FakeModel(AIModel):
         return f"FAKE_RESPONSE: {prompt[:80]}"
 
 
+class ScriptedModel(AIModel):
+    """按提示词关键词返回预设响应的测试替身，用于需要结构化输出的场景"""
+
+    def __init__(self, default: str = "") -> None:
+        self.default = default
+        self.responses: dict[str, str] = {}
+        self.prompts: List[str] = []
+
+    def respond_to(self, keyword: str, response: str) -> "ScriptedModel":
+        self.responses[keyword] = response
+        return self
+
+    def generate(self, prompt: str) -> str:
+        self.prompts.append(prompt)
+        for keyword, response in self.responses.items():
+            if keyword in prompt:
+                return response
+        return self.default
+
+
 @dataclass
 class FakeDocument:
     page_content: str

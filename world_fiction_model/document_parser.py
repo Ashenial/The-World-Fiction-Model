@@ -2,19 +2,106 @@
 
 import json
 import re
-from typing import Dict, List, Tuple, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from langchain_core.prompts import PromptTemplate  # 使用 core 库
 from .ai import AIModel
 from .world import WorldSetting
 from .character import Character
 from .style import WritingStyle
 
+# 可以直接按 UTF-8 读取的纯文本后缀
+PLAIN_TEXT_SUFFIXES = {".txt", ".md", ".markdown"}
+
+# 单次解析允许送入大模型的最大字符数，避免超出上下文窗口
+MAX_PARSE_CHARS = 6000
+
+
+def _as_str_list(value: Any) -> List[str]:
+    """把大模型返回值规范为字符串列表，兼容字符串、None 与非字符串元素"""
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    return []
+
+
+def _as_str_dict(value: Any) -> Dict[str, str]:
+    """把大模型返回值规范为字符串字典"""
+    if not isinstance(value, dict):
+        return {}
+    return {str(key): str(item) for key, item in value.items()}
+
+
+def _as_float_dict(value: Any) -> Dict[str, float]:
+    """把大模型返回值规范为 float 字典，无法转换的条目直接丢弃"""
+    if not isinstance(value, dict):
+        return {}
+
+    result: Dict[str, float] = {}
+    for key, item in value.items():
+        try:
+            result[str(key)] = float(item)
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def _as_timeline(value: Any) -> List[Dict[str, str]]:
+    """把大模型返回值规范为时间线列表，每个元素至少包含 time 与 event 两个键"""
+    if not isinstance(value, (list, tuple)):
+        return []
+
+    timeline: List[Dict[str, str]] = []
+    for item in value:
+        if isinstance(item, dict):
+            timeline.append(
+                {
+                    "time": str(item.get("time", "未知")),
+                    "event": str(item.get("event", "无描述")),
+                }
+            )
+        elif isinstance(item, str) and item.strip():
+            timeline.append({"time": "未知", "event": item.strip()})
+
+    return timeline
+
+
+def _extract_docx_text(file_path: str) -> str:
+    """提取 .docx 正文段落文本"""
+    try:
+        import docx  # python-docx
+    except ImportError as error:
+        raise ValueError(
+            "解析 .docx 需要安装 python-docx，请执行: pip install python-docx"
+        ) from error
+
+    document = docx.Document(file_path)
+    return "\n".join(
+        paragraph.text for paragraph in document.paragraphs if paragraph.text.strip()
+    )
+
+
+def extract_text(file_path: str) -> str:
+    """按扩展名提取文档纯文本，使后续解析流程与文件格式无关"""
+    suffix = Path(file_path).suffix.lower()
+
+    if suffix in PLAIN_TEXT_SUFFIXES:
+        return Path(file_path).read_text(encoding="utf-8")
+
+    if suffix == ".docx":
+        return _extract_docx_text(file_path)
+
+    raise ValueError(f"不支持的文件类型: {suffix or file_path}")
+
 
 class DocumentParser:
     """文档解析器"""
     
-    def __init__(self, llm: AIModel):
+    def __init__(self, llm: AIModel, text_extractor: Optional[Callable[[str], str]] = None):
         self.llm = llm
+        # 可注入的文本提取器，便于在不依赖真实文件与 python-docx 的情况下测试
+        self.text_extractor = text_extractor or extract_text
         
         # 升级版世界观解析模板：加入专家角色和防幻觉机制
         self.world_template = PromptTemplate.from_template(
@@ -31,6 +118,7 @@ class DocumentParser:
             5. 地理环境 (geography)
             6. 文化背景（cultures, 字符串列表）- 风土人情、宗教信仰等
             7. 魔法/科技系统 (magic_system) - 力量体系、科技水平
+            8. 时间线（timeline, 列表）- 每个元素是一个对象，包含 time（时间）和 event（事件）两个键
             
             请严格以纯JSON格式输出，绝对不要包含任何Markdown代码块标记，确保键名完全匹配上述要求。
             """
@@ -55,6 +143,13 @@ class DocumentParser:
             9. 目标 (goals, 字符串列表) - 人物的短期或长期动机
             10. 恐惧 (fears, 字符串列表) - 人物的软肋或心理阴影
             11. 所属世界 (world)
+            12. 情绪状态 (emotions, 字典，键为情绪名，值为 0 到 1 之间的数字)
+            13. 行为动机 (motivations, 字符串列表)
+            14. 价值观 (values, 字符串列表)
+            15. 习惯 (habits, 字符串列表)
+            16. 怪癖 (quirks, 字符串列表)
+            17. 重要历史事件 (history, 字符串列表)
+            18. 当前状态 (current_state)
             
             请严格以纯JSON格式输出，外层必须是一个列表 [{{...}}, {{...}}]，每个元素是一个人物字典。绝对不要包含任何Markdown代码块标记。
             """
@@ -96,9 +191,10 @@ class DocumentParser:
     
     def parse_world(self, text: str) -> Optional[WorldSetting]:
         """解析世界观"""
+        response = ""
         try:
             # 现代模型支持更大的上下文，放宽到 6000 字符
-            prompt = self.world_template.format(text=text[:6000])  
+            prompt = self.world_template.format(text=text[:MAX_PARSE_CHARS])  
             response = self.llm.generate(prompt)
             
             # 容错：防止模型触发安全拦截返回 None
@@ -116,11 +212,12 @@ class DocumentParser:
             world = WorldSetting(
                 name=world_data.get("name", "未知世界"),
                 description=world_data.get("description", "无描述"),
-                rules=world_data.get("rules", []),
+                rules=_as_str_list(world_data.get("rules")),
                 history=world_data.get("history", ""),
                 geography=world_data.get("geography", ""),
-                cultures=world_data.get("cultures", []),
-                magic_system=world_data.get("magic_system", "")
+                cultures=_as_str_list(world_data.get("cultures")),
+                magic_system=world_data.get("magic_system", ""),
+                timeline=_as_timeline(world_data.get("timeline")),
             )
             
             return world
@@ -133,8 +230,9 @@ class DocumentParser:
     
     def parse_characters(self, text: str) -> List[Character]:
         """解析人物"""
+        response = ""
         try:
-            prompt = self.character_template.format(text=text[:6000])
+            prompt = self.character_template.format(text=text[:MAX_PARSE_CHARS])
             response = self.llm.generate(prompt)
             
             # 容错：防止模型触发安全拦截返回 None
@@ -169,11 +267,18 @@ class DocumentParser:
                     personality=char_data.get("personality", "无"),
                     background=char_data.get("background", "无"),
                     appearance=char_data.get("appearance", "无"),
-                    skills=char_data.get("skills", []),
-                    relationships=char_data.get("relationships", {}),
-                    goals=char_data.get("goals", []),
-                    fears=char_data.get("fears", []),
-                    world=char_data.get("world", "未知世界")
+                    skills=_as_str_list(char_data.get("skills")),
+                    relationships=_as_str_dict(char_data.get("relationships")),
+                    goals=_as_str_list(char_data.get("goals")),
+                    fears=_as_str_list(char_data.get("fears")),
+                    world=char_data.get("world", "未知世界"),
+                    emotions=_as_float_dict(char_data.get("emotions")),
+                    motivations=_as_str_list(char_data.get("motivations")),
+                    values=_as_str_list(char_data.get("values")),
+                    habits=_as_str_list(char_data.get("habits")),
+                    quirks=_as_str_list(char_data.get("quirks")),
+                    history=_as_str_list(char_data.get("history")),
+                    current_state=char_data.get("current_state", "") or "",
                 )
                 characters.append(character)
             
@@ -188,7 +293,7 @@ class DocumentParser:
     def parse_style(self, text: str, style_name: str) -> Optional[WritingStyle]:
         """解析写作风格"""
         try:
-            prompt = self.style_template.format(text=text[:6000])
+            prompt = self.style_template.format(text=text[:MAX_PARSE_CHARS])
             response = self.llm.generate(prompt)
             
             # 容错：防止模型触发安全拦截返回 None
@@ -218,9 +323,9 @@ class DocumentParser:
     def parse_file(self, file_path: str, style_name: str = "document_style") -> Tuple[Optional[WorldSetting], List[Character], Optional[WritingStyle]]:
         """从文件中解析文档"""
         try:
-            with open(file_path, 'r', encoding='utf-8') as f:
-                text = f.read()
-            return self.parse_document(text, style_name)
+            text = self.text_extractor(file_path)
         except Exception as e:
             print(f"读取文件失败: {str(e)}")
             return None, [], None
+
+        return self.parse_document(text, style_name)

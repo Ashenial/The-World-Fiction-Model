@@ -281,7 +281,7 @@ elif page == "人物管理":
             character_quirks = st.text_area("怪癖（每行一条）", height=100)
             character_history = st.text_area("重要历史事件", height=100)
             
-        character_current_state = st.text_area("当前状态", height=50)
+        character_current_state = st.text_area("当前状态", height=68)
         
         worlds = world_manager.list_worlds()
         if worlds:

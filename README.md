@@ -8,14 +8,14 @@
 
 - `Streamlit` 应用可以启动。
 - 自动化测试可以直接通过 `pytest -q` 运行。
-- 当前离线测试共 `26` 条，全部通过。
-- 已验证的离线范围包括：世界管理、人物管理、记忆系统、项目存档导入导出。
+- 当前离线测试共 `45` 条，全部通过。
+- 已验证的离线范围包括：世界管理、人物管理、记忆系统、项目存档导入导出、文档解析（使用测试替身）。
 
 还没有被这轮离线测试覆盖的部分：
 
 - `OpenAI` / `Google Gemini` 的真实在线调用
 - 本地 HuggingFace 文本模型的真实生成质量
-- 文档解析导入的真实 LLM 提取效果
+- 文档解析在真实大模型下的提取质量（离线只验证结构化解析与容错，不验证内容正确性）
 - 浏览器级 E2E 流程
 
 ## 已实现能力
@@ -24,6 +24,7 @@
 - 人物创建、更新、人物摘要、人物 Agent 包装
 - 基于向量库接口的记忆添加、检索、清理、裁剪
 - 写作风格管理与从文本学习风格
+- 文档解析导入（`.txt` / `.md` / `.docx`），自动提取世界观、人物与写作风格
 - 项目 JSON 导出、导入、本地保存与加载
 - Streamlit 多页面界面
 
@@ -31,6 +32,11 @@
 
 - Python 3.10+
 - `pip install -r requirements.txt`
+
+其中与功能直接相关的两个依赖：
+
+- `google-genai`：`ai.py` 通过官方 SDK 调用 Gemini，不走 LangChain 封装。
+- `python-docx`：解析 `.docx` 文档时使用，不解析 docx 可以不装。
 
 如果使用在线模型，还需要环境变量：
 
@@ -97,6 +103,7 @@ world_fiction_model/
 tests/
   conftest.py
   test_character.py
+  test_document_parser.py
   test_doubles.py
   test_memory.py
   test_storage.py
@@ -107,13 +114,16 @@ tests/
 
 - 没有持续集成配置，测试需要本地手动运行。
 - 还没有类型检查与 lint 基线。
-- `document_parser.py` 仍依赖真实 LLM 输出，当前没有可靠的离线测试覆盖。
+- `app.py` 仍是 500 行以上的单体脚本，界面流程没有自动化测试，只有一条源码扫描测试。
+- 记忆库是进程内 Chroma，没有持久化目录，重启后需要从 JSON 存档恢复。
 - UI 层还没有自动化 E2E 测试。
+- `MemorySystem.check_consistency()` 目前只回显相关记忆，不做真正的冲突判定。
 
 ## 建议的下一步
 
 如果继续开发，建议按这个顺序推进：
 
-1. 为 `document_parser.py` 和 `app.py` 补可测试边界。
-2. 增加类型检查和 lint 基线。
-3. 再考虑 UI 和模块结构层面的进一步重构。
+1. 把 `app.py` 中的表单解析与页面流程抽成可测试的纯函数。
+2. 增加类型检查和 lint 基线（`ruff` / `pyright` / CI）。
+3. 重做 `MemorySystem.check_consistency()` 的冲突判定逻辑。
+4. 再考虑 UI 和模块结构层面的进一步重构。
