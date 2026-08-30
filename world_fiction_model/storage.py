@@ -4,8 +4,12 @@ import os
 from langchain_core.documents import Document
 
 from .character import Character, CharacterManager
+from .knowledge_graph import KnowledgeGraph
 from .memory import MemorySystem
 from .world import WorldManager, WorldSetting
+
+# 1.0 只有世界、人物与记忆；1.1 起额外包含知识图谱
+PROJECT_VERSION = "1.1"
 
 
 class StorageManager:
@@ -14,10 +18,13 @@ class StorageManager:
         world_manager: WorldManager,
         character_manager: CharacterManager,
         memory_system: MemorySystem,
+        knowledge_graph: KnowledgeGraph = None,
     ):
         self.world_manager = world_manager
         self.character_manager = character_manager
         self.memory_system = memory_system
+        # 可选依赖，未注入时存档行为与 1.0 完全一致
+        self.knowledge_graph = knowledge_graph
 
     def export_project(self, file_path: str) -> str:
         try:
@@ -25,7 +32,8 @@ class StorageManager:
                 "worlds": {},
                 "characters": {},
                 "memories": {},
-                "version": "1.0",
+                "graph": self._dump_graph(),
+                "version": PROJECT_VERSION,
             }
 
             for world_name in self.world_manager.list_worlds():
@@ -54,6 +62,13 @@ class StorageManager:
         except Exception as error:
             return f"导出失败: {error}"
 
+    def _dump_graph(self) -> dict:
+        """导出图谱数据，未注入图谱时返回空结构"""
+        if self.knowledge_graph is None:
+            return {"entities": [], "relations": []}
+
+        return self.knowledge_graph.to_dict()
+
     def import_project(self, file_path: str) -> str:
         try:
             with open(file_path, "r", encoding="utf-8") as file:
@@ -80,6 +95,12 @@ class StorageManager:
                         for document, metadata in zip(documents, metadatas)
                     ]
                     self.memory_system.vectorstore.add_documents(docs_to_add)
+
+            # 图谱按"读档即整体替换"处理，避免重复导入产生同名重复实体
+            if self.knowledge_graph is not None:
+                self.knowledge_graph.replace_with(
+                    KnowledgeGraph.from_dict(project_data.get("graph"))
+                )
 
             return f"项目导入成功，从 {file_path} 加载"
         except Exception as error:

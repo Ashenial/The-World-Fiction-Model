@@ -11,12 +11,13 @@
 本轮已验证的内容：
 
 - `pytest -q` 可以直接运行
-- 共 `45` 条测试全部通过
+- 共 `79` 条测试全部通过
 - 世界管理模块可用
 - 人物管理模块可用
 - 记忆系统核心接口可用
 - 项目导入导出与本地存档可用
 - 文档解析的结构化解析与容错可用（使用测试替身）
+- 知识图谱的存储、查询与序列化可用（纯离线，不依赖 LLM）
 
 ## 本轮做过的基线修复
 
@@ -60,6 +61,32 @@
 
 - `tests/test_doubles.py` 新增 `ScriptedModel`，可按提示词关键词返回预设响应
 - 新增 `tests/test_document_parser.py`，共 18 条离线测试
+
+## 知识图谱阶段 0（分支 feature/knowledge-graph）
+
+### 目标
+
+给小说世界补上"结构化事实层"，与向量记忆互补：
+
+- 向量记忆：模糊语义召回，回答"哪些记忆相关"
+- 知识图谱：精确关系与多跳查询，回答"谁和谁是什么关系""事件发生时谁在场"
+
+### 本阶段完成内容
+
+- 新增 `world_fiction_model/knowledge_graph.py`
+  - `Entity` / `Relation` 模型，关系带 `chapter` / `valid_from` / `valid_to` / `confidence` / `source_ref`
+  - `KnowledgeGraph`：实体与关系的增删改查、BFS 邻居查询、最短路径、文本提及识别、统计
+  - `to_dict()` / `from_dict()` 序列化，加载时跳过悬空关系与非法实体
+- `StorageManager` 接入图谱，存档版本 `1.1`；未注入图谱时行为与 `1.0` 完全一致
+- `app.py` 新增「关系图谱」页面，支持手工维护实体与关系
+- 新增 `tests/test_knowledge_graph.py`（31 条）与 3 条存档集成测试
+
+### 明确未做（后续阶段）
+
+- LLM 三元组抽取：复用 `add_fact()` 即可，本阶段不涉及
+- 混合检索：向量召回 + 图谱邻居扩展
+- 用图谱重写 `check_consistency()` 的冲突判定
+- 图谱可视化（当前只有列表式查询，没有图形渲染）
 
 ## 当前可信的工程判断
 
@@ -111,7 +138,8 @@
 
 建议按这个顺序继续：
 
-1. 给 `app.py` 做可测试性拆分，用真实的行为测试替换源码扫描测试
-2. 加入 `ruff` / `pyright` / CI
-3. 重做 `check_consistency()`，并让 `prune_memories()` 使用显式的时间或序号排序
-4. 再决定是否继续做更大的结构优化
+1. 让 LLM 从文本中抽取三元组并写入图谱，复用 `KnowledgeGraph.add_fact()`
+2. 混合检索：向量召回 + 图谱邻居扩展，让情节生成能看到结构化事实
+3. 用图谱重写 `check_consistency()`，给出真正的冲突判定
+4. 给 `app.py` 做可测试性拆分，用真实的行为测试替换源码扫描测试
+5. 加入 `ruff` / `pyright` / CI，并让 `prune_memories()` 使用显式排序

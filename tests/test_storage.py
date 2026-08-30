@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import unittest
@@ -6,6 +7,7 @@ from tests.test_doubles import FakeModel, InMemoryVectorStore
 from world_fiction_model import (
     Character,
     CharacterManager,
+    KnowledgeGraph,
     MemorySystem,
     StorageManager,
     WorldManager,
@@ -23,10 +25,13 @@ class TestStorageManager(unittest.TestCase):
             vectorstore=InMemoryVectorStore(),
             vectorstore_factory=InMemoryVectorStore,
         )
+        self.knowledge_graph = KnowledgeGraph()
+        self.knowledge_graph.add_fact("测试人物", "位于", "测试世界", chapter="第1章")
         self.storage_manager = StorageManager(
             self.world_manager,
             self.character_manager,
             self.memory_system,
+            self.knowledge_graph,
         )
 
         world = WorldSetting(
@@ -53,12 +58,46 @@ class TestStorageManager(unittest.TestCase):
             os.remove("test_project.json")
         if os.path.exists("temp_import.json"):
             os.remove("temp_import.json")
+        if os.path.exists("legacy_project.json"):
+            os.remove("legacy_project.json")
 
     def test_export_project(self):
         file_path = "test_project.json"
         result = self.storage_manager.export_project(file_path)
         self.assertIn("导出成功", result)
         self.assertTrue(os.path.exists(file_path))
+
+    def test_export_project_includes_graph(self):
+        file_path = "test_project.json"
+        self.storage_manager.export_project(file_path)
+
+        with open(file_path, "r", encoding="utf-8") as file:
+            data = json.load(file)
+
+        self.assertEqual(data["version"], "1.1")
+        self.assertEqual(len(data["graph"]["entities"]), 2)
+        self.assertEqual(len(data["graph"]["relations"]), 1)
+
+    def test_import_project_restores_graph(self):
+        export_path = "test_project.json"
+        self.storage_manager.export_project(export_path)
+
+        self.knowledge_graph.replace_with(KnowledgeGraph())
+        self.storage_manager.import_project(export_path)
+
+        self.assertEqual(self.knowledge_graph.stats()["entities"], 2)
+        self.assertTrue(self.knowledge_graph.find_path("测试人物", "测试世界"))
+
+    def test_import_legacy_project_clears_graph(self):
+        file_path = "legacy_project.json"
+        with open(file_path, "w", encoding="utf-8") as file:
+            json.dump(
+                {"worlds": {}, "characters": {}, "memories": {}, "version": "1.0"}, file
+            )
+
+        self.storage_manager.import_project(file_path)
+
+        self.assertEqual(self.knowledge_graph.stats()["entities"], 0)
 
     def test_import_project(self):
         export_path = "test_project.json"

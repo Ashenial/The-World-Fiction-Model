@@ -12,6 +12,7 @@ from world_fiction_model.ai import ModelFactory
 from world_fiction_model.style import StyleManager
 from world_fiction_model.storage import StorageManager
 from world_fiction_model.document_parser import DocumentParser
+from world_fiction_model.knowledge_graph import ENTITY_TYPES, KnowledgeGraph
 
 # 页面配置 (必须在所有 st. 命令之前)
 st.set_page_config(
@@ -55,11 +56,14 @@ def init_session_state(llm, memory_system):
         st.session_state.plot_system = PlotSystem(llm)
     if "style_manager" not in st.session_state:
         st.session_state.style_manager = StyleManager(llm)  # 注入 LLM 激活智能风格学习
+    if "knowledge_graph" not in st.session_state:
+        st.session_state.knowledge_graph = KnowledgeGraph()
     if "storage_manager" not in st.session_state:
         st.session_state.storage_manager = StorageManager(
             st.session_state.world_manager, 
             st.session_state.character_manager, 
-            memory_system
+            memory_system,
+            st.session_state.knowledge_graph
         )
     
     # 确保当前使用的 LLM 和 Memory 始终是最新的（应对用户切换模型的情况）
@@ -143,11 +147,12 @@ character_manager = st.session_state.character_manager
 plot_system = st.session_state.plot_system
 style_manager = st.session_state.style_manager
 storage_manager = st.session_state.storage_manager
+knowledge_graph = st.session_state.knowledge_graph
 
 st.sidebar.divider()
 page = st.sidebar.selectbox(
     "导航菜单",
-    ["首页", "世界设定", "人物管理", "情节构思", "人物Agent", "风格管理", "内存管理", "存储管理"]
+    ["首页", "世界设定", "人物管理", "情节构思", "人物Agent", "风格管理", "内存管理", "关系图谱", "存储管理"]
 )
 
 # ==========================================
@@ -460,6 +465,88 @@ elif page == "内存管理":
         st.success(memory_system.prune_memories(max_count))
     if col4.button("🗑️ 危险：一键清空所有记忆", type="primary"):
         st.warning(memory_system.clear_memories())
+
+# --- 关系图谱 ---
+elif page == "关系图谱":
+    st.title("🕸️ 关系图谱")
+    st.caption(
+        "用结构化方式记录人物、地点、事件之间的关系。它和向量记忆是互补的："
+        "记忆负责模糊召回，图谱负责精确关系与多跳查询。"
+    )
+
+    stats = knowledge_graph.stats()
+    col1, col2 = st.columns(2)
+    col1.metric("实体数", stats["entities"])
+    col2.metric("关系数", stats["relations"])
+
+    tab1, tab2, tab3 = st.tabs(["添加实体", "添加关系", "查询关系"])
+
+    with tab1:
+        with st.form("add_entity_form"):
+            entity_name = st.text_input("实体名称", placeholder="如：玄机子")
+            entity_type = st.selectbox("实体类型", list(ENTITY_TYPES))
+            entity_aliases = st.text_input("别名（逗号分隔）", placeholder="如：师尊, 掌门")
+            entity_world = st.selectbox("所属世界", [""] + world_manager.list_worlds())
+            submitted = st.form_submit_button("添加实体")
+
+            if submitted:
+                if entity_name:
+                    entity = knowledge_graph.create_entity(
+                        entity_name,
+                        type=entity_type,
+                        aliases=[a.strip() for a in entity_aliases.split(",") if a.strip()],
+                        world=entity_world,
+                    )
+                    st.success(f"实体 '{entity.name}' 添加成功（id: {entity.id}）")
+                else:
+                    st.error("请填写实体名称")
+
+    with tab2:
+        with st.form("add_relation_form"):
+            col1, col2 = st.columns(2)
+            with col1:
+                source_name = st.text_input("源实体", placeholder="如：林越")
+                relation_type = st.text_input("关系类型", placeholder="如：师徒 / 敌对 / 位于")
+            with col2:
+                target_name = st.text_input("目标实体", placeholder="如：玄机子")
+                relation_chapter = st.text_input("章节 / 时间点", placeholder="如：第1章")
+            relation_description = st.text_area("关系描述", height=68)
+
+            submitted = st.form_submit_button("添加关系")
+
+            if submitted:
+                if source_name and target_name and relation_type:
+                    relation_id = knowledge_graph.add_fact(
+                        source_name,
+                        relation_type,
+                        target_name,
+                        description=relation_description,
+                        chapter=relation_chapter or None,
+                        source_ref="manual",
+                    )
+                    st.success(f"关系添加成功（id: {relation_id}）")
+                else:
+                    st.error("请填写源实体、关系类型与目标实体")
+
+    with tab3:
+        entities = knowledge_graph.list_entities()
+        if not entities:
+            st.info("暂无实体，请先在「添加实体」中创建")
+        else:
+            selected_entity = st.selectbox("选择实体", [entity.name for entity in entities])
+
+            facts = knowledge_graph.related_facts(selected_entity)
+            if facts:
+                st.markdown("**相关事实**")
+                for fact in facts:
+                    st.write(f"- {fact}")
+            else:
+                st.info(f"'{selected_entity}' 暂无关系记录")
+
+            neighbors = knowledge_graph.neighbors(selected_entity)
+            if neighbors:
+                st.markdown("**直接关联的实体**")
+                st.write("、".join(entity.name for entity in neighbors))
 
 # --- 存储管理 ---
 elif page == "存储管理":

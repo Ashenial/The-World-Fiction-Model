@@ -8,6 +8,7 @@ from .config import settings
 from .ai import AIModel, OpenAIModel, ModelFactory
 from .style import WritingStyle, StyleManager
 from .storage import StorageManager
+from .knowledge_graph import Entity, KnowledgeGraph, Relation
 
 __all__ = [
     "WorldManager",
@@ -23,5 +24,8 @@ __all__ = [
     "ModelFactory",
     "WritingStyle",
     "StyleManager",
-    "StorageManager"
+    "StorageManager",
+    "KnowledgeGraph",
+    "Entity",
+    "Relation"
 ]
