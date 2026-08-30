@@ -1,8 +1,14 @@
 import unittest
 
 from pydantic import ValidationError
-
-from world_fiction_model.knowledge_graph import Entity, KnowledgeGraph, Relation
+from tests.test_doubles import FakeModel
+from world_fiction_model import Character, CharacterManager, WorldManager, WorldSetting
+from world_fiction_model.knowledge_graph import (
+    Entity,
+    KnowledgeGraph,
+    Relation,
+    _shorten_relation_type,
+)
 
 
 def build_sample_graph() -> KnowledgeGraph:
@@ -137,6 +143,18 @@ class TestRelations(unittest.TestCase):
         self.assertEqual(relation.confidence, 0.6)
         self.assertEqual(relation.source_ref, "plot#12")
 
+    def test_add_fact_once_skips_duplicates(self):
+        self.assertTrue(self.graph.add_fact_once("林越", "持有", "青锋剑"))
+        self.assertFalse(self.graph.add_fact_once("林越", "持有", "青锋剑"))
+
+        self.assertEqual(len(self.graph.get_relations(type="持有")), 1)
+
+    def test_add_fact_once_distinguishes_direction(self):
+        self.assertTrue(self.graph.add_fact_once("林越", "关注", "苏璃"))
+        self.assertTrue(self.graph.add_fact_once("苏璃", "关注", "林越"))
+
+        self.assertEqual(len(self.graph.get_relations(type="关注")), 2)
+
     def test_get_relations_with_filters(self):
         lin_yue = self.graph.get_entity("林越")
 
@@ -264,6 +282,104 @@ class TestSerialization(unittest.TestCase):
         restored = KnowledgeGraph.from_dict(data)
 
         self.assertEqual(restored.stats()["entities"], 5)
+
+
+class TestShortenRelationType(unittest.TestCase):
+    def test_keeps_short_label(self):
+        self.assertEqual(_shorten_relation_type("同门"), "同门")
+
+    def test_splits_on_separator(self):
+        self.assertEqual(_shorten_relation_type("同门师妹，关系很好"), "同门师妹")
+        self.assertEqual(_shorten_relation_type("师徒、亦是仇人"), "师徒")
+
+    def test_truncates_long_text(self):
+        result = _shorten_relation_type("这是一段非常长的关系描述没有任何标点")
+        self.assertEqual(len(result), 12)
+
+    def test_fallback_for_empty_text(self):
+        self.assertEqual(_shorten_relation_type("   "), "相关")
+
+
+class TestSyncFromManagers(unittest.TestCase):
+    def setUp(self):
+        self.llm = FakeModel()
+        self.world_manager = WorldManager()
+        self.character_manager = CharacterManager(self.llm)
+        self.graph = KnowledgeGraph()
+
+        self.world_manager.create_world(
+            WorldSetting(name="苍穹界", description="浮空岛世界")
+        )
+        self.character_manager.create_character(
+            Character(
+                name="林越",
+                age=18,
+                gender="男",
+                personality="沉稳",
+                background="边城少年",
+                appearance="黑衣",
+                world="苍穹界",
+                relationships={"苏璃": "同门师妹，关系很好", "玄机子": "师徒"},
+            )
+        )
+        self.character_manager.create_character(
+            Character(
+                name="苏璃",
+                age=17,
+                gender="女",
+                personality="灵动",
+                background="世家之女",
+                appearance="白衣",
+                world="苍穹界",
+            )
+        )
+
+    def test_sync_creates_entities(self):
+        result = self.graph.sync_from_managers(self.world_manager, self.character_manager)
+
+        self.assertEqual(result["entities"], 3)
+        self.assertEqual(self.graph.get_entity("苍穹界").type, "location")
+        self.assertEqual(self.graph.get_entity("林越").type, "character")
+        # 苏璃是人物，即使先被林越的关系引用到，也必须是 character 类型
+        self.assertEqual(self.graph.get_entity("苏璃").type, "character")
+
+    def test_sync_creates_location_relations(self):
+        self.graph.sync_from_managers(self.world_manager, self.character_manager)
+
+        self.assertEqual(len(self.graph.get_relations(type="位于")), 2)
+        self.assertEqual(len(self.graph.get_relations(source="林越", type="位于")), 1)
+
+    def test_sync_converts_character_relationships(self):
+        self.graph.sync_from_managers(self.world_manager, self.character_manager)
+
+        # 长描述被压缩成简短的关系类型
+        self.assertEqual(len(self.graph.get_relations(type="同门师妹")), 1)
+        self.assertEqual(len(self.graph.get_relations(type="师徒")), 1)
+        # 关系描述原文被保留，便于人工核对
+        relation = self.graph.get_relations(type="同门师妹")[0]
+        self.assertEqual(relation.description, "同门师妹，关系很好")
+        self.assertEqual(relation.source_ref, "sync")
+
+    def test_sync_auto_creates_unknown_entities(self):
+        result = self.graph.sync_from_managers(self.world_manager, self.character_manager)
+
+        # 玄机子不在人物列表中，作为关系客体被自动创建
+        self.assertEqual(result["relations"], 4)
+        self.assertIsNotNone(self.graph.get_entity("玄机子"))
+        self.assertEqual(self.graph.stats()["entities"], 4)
+
+    def test_sync_is_idempotent(self):
+        self.graph.sync_from_managers(self.world_manager, self.character_manager)
+        result = self.graph.sync_from_managers(self.world_manager, self.character_manager)
+
+        self.assertEqual(result, {"entities": 0, "relations": 0})
+        self.assertEqual(self.graph.stats()["relations"], 4)
+
+    def test_sync_with_empty_managers(self):
+        result = self.graph.sync_from_managers(WorldManager(), CharacterManager(self.llm))
+
+        self.assertEqual(result, {"entities": 0, "relations": 0})
+        self.assertEqual(self.graph.stats()["entities"], 0)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ from world_fiction_model.document_parser import (
 WORLD_KEYWORD = "世界观架构师"
 CHARACTER_KEYWORD = "角色分析师"
 STYLE_KEYWORD = "文学评论家"
+RELATION_KEYWORD = "结构化信息提取专家"
 
 WORLD_PAYLOAD = {
     "name": "苍穹界",
@@ -63,6 +64,27 @@ CHARACTER_PAYLOAD = [
 
 STYLE_RESPONSE = "请以以下风格进行小说创作：冷峻、克制，多用短句。"
 
+RELATION_PAYLOAD = [
+    {
+        "subject": "林越",
+        "predicate": "师徒",
+        "object": "玄机子",
+        "evidence": "林越拜玄机子为师",
+    },
+    {
+        "subject": "林越",
+        "predicate": "同门",
+        "object": "苏璃",
+        "evidence": "二人同入门墙",
+    },
+    {
+        # evidence 允许缺失
+        "subject": "苏璃",
+        "predicate": "参与",
+        "object": "天裂之战",
+    },
+]
+
 
 def _wrap_json(payload) -> str:
     """模拟大模型用 Markdown 代码块包裹 JSON 的常见输出"""
@@ -101,6 +123,7 @@ class TestDocumentParser(unittest.TestCase):
             .respond_to(WORLD_KEYWORD, _wrap_json(WORLD_PAYLOAD))
             .respond_to(CHARACTER_KEYWORD, _wrap_json(CHARACTER_PAYLOAD))
             .respond_to(STYLE_KEYWORD, STYLE_RESPONSE)
+            .respond_to(RELATION_KEYWORD, _wrap_json(RELATION_PAYLOAD))
         )
         self.parser = DocumentParser(self.llm)
 
@@ -192,6 +215,67 @@ class TestDocumentParser(unittest.TestCase):
         parser = DocumentParser(self.llm, text_extractor=broken_extractor)
 
         self.assertEqual(parser.parse_file("novel.pdf"), (None, [], None))
+
+
+class TestParseRelations(unittest.TestCase):
+    def setUp(self):
+        self.llm = ScriptedModel().respond_to(
+            RELATION_KEYWORD, _wrap_json(RELATION_PAYLOAD)
+        )
+        self.parser = DocumentParser(self.llm)
+
+    def test_parse_relations(self):
+        triples = self.parser.parse_relations("任意小说正文")
+
+        self.assertEqual(len(triples), 3)
+        self.assertEqual(triples[0].subject, "林越")
+        self.assertEqual(triples[0].predicate, "师徒")
+        self.assertEqual(triples[0].object, "玄机子")
+        self.assertEqual(triples[0].evidence, "林越拜玄机子为师")
+
+    def test_parse_relations_without_evidence(self):
+        triples = self.parser.parse_relations("任意小说正文")
+
+        self.assertEqual(triples[2].object, "天裂之战")
+        self.assertEqual(triples[2].evidence, "")
+
+    def test_parse_relations_skips_incomplete_items(self):
+        payload = [
+            {"subject": "林越", "predicate": "师徒", "object": "玄机子"},
+            # 缺少 predicate，应被跳过
+            {"subject": "苏璃", "object": "苍穹界"},
+            # 不是对象，应被跳过
+            "林越-敌对-魔教",
+        ]
+        llm = ScriptedModel().respond_to(RELATION_KEYWORD, _wrap_json(payload))
+        parser = DocumentParser(llm)
+
+        triples = parser.parse_relations("任意小说正文")
+
+        self.assertEqual(len(triples), 1)
+        self.assertEqual(triples[0].object, "玄机子")
+
+    def test_parse_relations_respects_limit(self):
+        triples = self.parser.parse_relations("任意小说正文", max_relations=1)
+
+        self.assertEqual(len(triples), 1)
+
+    def test_parse_relations_with_invalid_json(self):
+        llm = ScriptedModel().respond_to(RELATION_KEYWORD, "这不是 JSON")
+        parser = DocumentParser(llm)
+
+        self.assertEqual(parser.parse_relations("任意小说正文"), [])
+
+    def test_parse_relations_with_non_list_response(self):
+        llm = ScriptedModel().respond_to(
+            RELATION_KEYWORD, json.dumps({"subject": "林越"})
+        )
+        parser = DocumentParser(llm)
+
+        self.assertEqual(parser.parse_relations("任意小说正文"), [])
+
+    def test_parse_relations_with_empty_response(self):
+        self.assertEqual(DocumentParser(ScriptedModel()).parse_relations("正文"), [])
 
 
 class TestExtractText(unittest.TestCase):

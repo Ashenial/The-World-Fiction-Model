@@ -34,6 +34,29 @@ def _normalize_name(name: str) -> str:
     return name.strip().lower()
 
 
+# 关系类型应保持简短，便于查询与展示；这些标点用于截断长描述
+_RELATION_SEPARATORS = ("，", ",", "、", "；", ";", "。", " ")
+_RELATION_TYPE_LIMIT = 12
+
+
+def _shorten_relation_type(text: str, limit: int = _RELATION_TYPE_LIMIT) -> str:
+    """把人物关系描述压缩成简短的关系类型
+
+    `Character.relationships` 里存的是自然语言描述（如"同门师妹，关系很好"），
+    直接当作关系类型会导致无法按类型查询，这里截取出"同门师妹"这类短标签。
+    """
+    cleaned = text.strip()
+
+    for separator in _RELATION_SEPARATORS:
+        if separator in cleaned:
+            cleaned = cleaned.split(separator)[0].strip()
+
+    if len(cleaned) > limit:
+        cleaned = cleaned[:limit]
+
+    return cleaned or "相关"
+
+
 class Entity(BaseModel):
     """图谱中的实体节点"""
 
@@ -355,6 +378,90 @@ class KnowledgeGraph:
                 seen.add(entity.id)
 
         return mentioned
+
+    def sync_from_managers(
+        self,
+        world_manager: Any,
+        character_manager: Any,
+        chapter: Optional[str] = None,
+    ) -> Dict[str, int]:
+        """把 `WorldManager` 与 `CharacterManager` 中的已有数据同步进图谱
+
+        这里不导入两个 Manager，只依赖它们的公开方法，避免模块循环依赖，
+        也让本方法可以直接用测试替身验证。
+
+        同步规则：
+
+        - 世界 -> `location` 实体
+        - 人物 -> `character` 实体，并建立「人物 -位于-> 所属世界」
+        - `Character.relationships` -> 真正的边，如 `{"苏璃": "同门"}` 变成
+          `林越 -同门-> 苏璃`
+
+        可以重复调用：已存在的实体会被复用，已存在的关系会被跳过。
+        返回本次新增的实体数与关系数。
+        """
+        added_entities = 0
+        added_relations = 0
+
+        # 第一遍只建实体：否则处理关系时 add_fact() 会把尚未建出的人物
+        # 自动创建成 concept 类型，导致人物类型错误
+        for world_name in world_manager.list_worlds():
+            world = world_manager.get_world(world_name)
+            if not world:
+                continue
+
+            if self.get_entity(world.name) is None:
+                self.create_entity(world.name, type="location", world=world.name)
+                added_entities += 1
+
+        for character_name in character_manager.list_characters():
+            character = character_manager.get_character(character_name)
+            if not character:
+                continue
+
+            if self.get_entity(character.name) is None:
+                self.create_entity(
+                    character.name, type="character", world=character.world
+                )
+                added_entities += 1
+
+        # 第二遍建关系：此时主体都已存在，只有真正未知的名字才会被自动创建
+        for character_name in character_manager.list_characters():
+            character = character_manager.get_character(character_name)
+            if not character:
+                continue
+
+            if character.world:
+                if self.add_fact_once(
+                    character.name, "位于", character.world, chapter=chapter, source_ref="sync"
+                ):
+                    added_relations += 1
+
+            for other_name, relation_text in character.relationships.items():
+                relation_type = _shorten_relation_type(str(relation_text))
+                if self.add_fact_once(
+                    character.name,
+                    relation_type,
+                    str(other_name),
+                    description=str(relation_text),
+                    chapter=chapter,
+                    source_ref="sync",
+                ):
+                    added_relations += 1
+
+        return {"entities": added_entities, "relations": added_relations}
+
+    def add_fact_once(self, source: str, type: str, target: str, **fields: Any) -> bool:
+        """新增关系，若相同的 source / type / target 已存在则跳过
+
+        返回是否真正新增。同步与自动抽取都会用到它，避免同一条事实被
+        不同来源重复写入图谱（例如人物字段里已有"师徒"，抽取又得到一次）。
+        """
+        if self.get_relations(source=source, target=target, type=type):
+            return False
+
+        self.add_fact(source, type, target, **fields)
+        return True
 
     def stats(self) -> Dict[str, Any]:
         """图谱规模统计，供 UI 展示与测试断言"""

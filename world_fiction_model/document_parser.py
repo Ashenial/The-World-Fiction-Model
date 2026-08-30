@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from pydantic import BaseModel, Field
 from langchain_core.prompts import PromptTemplate  # 使用 core 库
 from .ai import AIModel
 from .world import WorldSetting
@@ -15,6 +16,19 @@ PLAIN_TEXT_SUFFIXES = {".txt", ".md", ".markdown"}
 
 # 单次解析允许送入大模型的最大字符数，避免超出上下文窗口
 MAX_PARSE_CHARS = 6000
+
+
+class RelationTriple(BaseModel):
+    """从文本中抽取出的关系三元组
+
+    它只是抽取结果，不是图谱中的边。调用方确认后再用
+    `KnowledgeGraph.add_fact()` 写入，避免低质量抽取直接污染图谱。
+    """
+
+    subject: str = Field(..., description="关系主体")
+    predicate: str = Field(..., description="关系类型，如 师徒 / 敌对 / 位于")
+    object: str = Field(..., description="关系客体")
+    evidence: str = Field("", description="原文依据，便于人工核对")
 
 
 def _as_str_list(value: Any) -> List[str]:
@@ -175,6 +189,26 @@ class DocumentParser:
             必须以“请以以下风格进行小说创作：”作为开头。
             """
         )
+        
+        # 关系抽取模板：把文本中隐含的实体关系显式化，供知识图谱使用
+        self.relation_template = PromptTemplate.from_template(
+            """你是一位专业的小说结构化信息提取专家。请从以下文本中提取实体之间的关系三元组。
+            
+            文本：
+            {text}
+            
+            提取要求：
+            1. 每个三元组是一个对象，包含四个键：subject（主体）、predicate（关系）、object（客体）、evidence（原文依据）
+            2. 主体与客体请使用具体的姓名、地名或事件名，不要使用代词
+            3. 关系请使用简短的动词或名词，例如：师徒、敌对、同门、位于、参与、持有
+            4. 只提取文本中明确表达的关系，不要推测，也不要补充原文没有的信息
+            5. evidence 填写原文中最能证明该关系的短句，不超过 30 字
+            6. 最多提取 30 个三元组，按重要程度排序
+            
+            请严格输出一个 JSON 列表，形如 [{{"subject": "林越", "predicate": "师徒", "object": "玄机子", "evidence": "林越拜玄机子为师"}}]。
+            绝对不要包含任何Markdown代码块标记。
+            """
+        )
 
     def _clean_json_string(self, text: str) -> str:
         """清理 LLM 返回的 JSON 字符串，移除可能存在的 Markdown 标记 (核心防崩机制)"""
@@ -311,6 +345,55 @@ class DocumentParser:
         except Exception as e:
             print(f"解析风格失败: {str(e)}")
             return None
+    
+    def parse_relations(self, text: str, max_relations: int = 30) -> List[RelationTriple]:
+        """抽取文本中的关系三元组
+        
+        返回抽取结果而非直接写入图谱，由调用方决定是否落库。这样可以在
+        UI 上先展示给用户确认，避免低质量抽取污染图谱。
+        """
+        response = ""
+        try:
+            prompt = self.relation_template.format(text=text[:MAX_PARSE_CHARS])
+            response = self.llm.generate(prompt)
+            
+            # 容错：防止模型触发安全拦截返回 None
+            if not response:
+                raise ValueError("模型返回了空值 (可能触发了API的敏感词安全拦截)。")
+            
+            clean_json = self._clean_json_string(response)
+            if not clean_json:
+                raise ValueError("JSON 清理后为空字符串。")
+                
+            relations_data = json.loads(clean_json)
+            
+            if not isinstance(relations_data, list):
+                print("关系解析失败：模型返回的不是一个列表结构")
+                return []
+            
+            triples: List[RelationTriple] = []
+            for item in relations_data[:max_relations]:
+                if not isinstance(item, dict):
+                    continue
+                
+                triple = RelationTriple(
+                    subject=str(item.get("subject", "")).strip(),
+                    predicate=str(item.get("predicate", "")).strip(),
+                    object=str(item.get("object", "")).strip(),
+                    evidence=str(item.get("evidence", "")).strip(),
+                )
+                
+                # 主体、关系、客体三者缺一不可，evidence 允许为空
+                if triple.subject and triple.predicate and triple.object:
+                    triples.append(triple)
+            
+            return triples
+        except json.JSONDecodeError as e:
+            print(f"关系 JSON 解析失败: {str(e)}\n模型原始返回: {response}")
+            return []
+        except Exception as e:
+            print(f"解析关系失败: {str(e)}")
+            return []
     
     def parse_document(self, text: str, style_name: str = "document_style") -> Tuple[Optional[WorldSetting], List[Character], Optional[WritingStyle]]:
         """解析文档，返回世界观、人物和风格"""

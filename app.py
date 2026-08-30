@@ -11,7 +11,7 @@ from world_fiction_model.config import settings
 from world_fiction_model.ai import ModelFactory
 from world_fiction_model.style import StyleManager
 from world_fiction_model.storage import StorageManager
-from world_fiction_model.document_parser import DocumentParser
+from world_fiction_model.document_parser import DocumentParser, extract_text
 from world_fiction_model.knowledge_graph import ENTITY_TYPES, KnowledgeGraph
 
 # 页面配置 (必须在所有 st. 命令之前)
@@ -71,6 +71,53 @@ def init_session_state(llm, memory_system):
     st.session_state.plot_system.llm = llm
     st.session_state.style_manager.llm = llm
     st.session_state.storage_manager.memory_system = memory_system
+
+
+def import_relations(parser, text: str, graph):
+    """用大模型抽取文本中的关系三元组，先展示再写入图谱
+
+    返回 (写入条数, 抽取条数)。已有的相同关系会被跳过，避免与图谱同步
+    的结果重复。抽取结果带 0.8 置信度，低于手工录入的 1.0，便于后续
+    在图谱中筛选需要人工复核的边。
+    """
+    triples = parser.parse_relations(text)
+    if not triples:
+        st.info("没有从文本中抽取到关系")
+        return 0, 0
+
+    with st.expander(f"AI 抽取到 {len(triples)} 条关系", expanded=True):
+        for triple in triples:
+            st.write(f"- {triple.subject} -[{triple.predicate}]-> {triple.object}")
+            if triple.evidence:
+                st.caption(f"依据：{triple.evidence}")
+
+    added = 0
+    for triple in triples:
+        if graph.add_fact_once(
+            triple.subject,
+            triple.predicate,
+            triple.object,
+            description=triple.evidence,
+            confidence=0.8,
+            source_ref="document_parse",
+        ):
+            added += 1
+
+    skipped = len(triples) - added
+    if skipped:
+        st.success(f"写入 {added} 条关系，跳过 {skipped} 条与图谱中已有关系重复")
+    else:
+        st.success(f"写入 {added} 条关系")
+
+    return added, len(triples)
+
+
+def sync_graph(world_manager, character_manager, graph) -> None:
+    """把已有的世界与人物同步进图谱，并提示本次新增数量"""
+    result = graph.sync_from_managers(world_manager, character_manager)
+    st.success(
+        f"图谱同步完成：新增 {result['entities']} 个实体、{result['relations']} 条关系"
+    )
 
 
 # ==========================================
@@ -478,6 +525,9 @@ elif page == "关系图谱":
     col1, col2 = st.columns(2)
     col1.metric("实体数", stats["entities"])
     col2.metric("关系数", stats["relations"])
+    
+    if st.button("🔄 从已有世界与人物同步"):
+        sync_graph(world_manager, character_manager, knowledge_graph)
 
     tab1, tab2, tab3 = st.tabs(["添加实体", "添加关系", "查询关系"])
 
@@ -608,6 +658,10 @@ elif page == "存储管理":
         
         if uploaded_files:
             style_name = st.text_input("风格名称", "document_style")
+            # 关系抽取需要额外一次大模型调用，默认关闭
+            extract_relations = st.checkbox(
+                "同时让 AI 抽取关系三元组（额外调用一次大模型）", value=False
+            )
             
             if st.button("开始解析"):
                 for file in uploaded_files:
@@ -617,11 +671,18 @@ elif page == "存储管理":
                         with open(temp_path, 'wb') as f:
                             f.write(file.getvalue())
                         
-                        # 解析文档
-                        world, characters, style = parser.parse_file(temp_path, style_name)
+                        try:
+                            # 先提取纯文本，后续解析与关系抽取共用
+                            text = extract_text(temp_path)
+                        except Exception as error:
+                            st.error(f"读取文件失败: {error}")
+                            continue
+                        finally:
+                            # 清理临时文件
+                            os.remove(temp_path)
                         
-                        # 清理临时文件
-                        os.remove(temp_path)
+                        # 解析文档
+                        world, characters, style = parser.parse_document(text, style_name)
                         
                         # 导入解析结果
                         if world:
@@ -636,12 +697,23 @@ elif page == "存储管理":
                         if style:
                             style_manager.add_style(style)
                             st.success(f"成功导入风格: {style.name}")
+                        
+                        # 把解析出的世界与人物同步进知识图谱
+                        sync_graph(world_manager, character_manager, knowledge_graph)
+                        
+                        if extract_relations:
+                            import_relations(parser, text, knowledge_graph)
             
         # 文本输入选项
         st.divider()
         st.subheader("直接输入文本")
         text_input = st.text_area("输入要解析的文本", height=300)
         text_style_name = st.text_input("风格名称", "text_style")
+        extract_relations_text = st.checkbox(
+            "同时让 AI 抽取关系三元组（额外调用一次大模型）",
+            value=False,
+            key="extract_relations_text",
+        )
         
         if st.button("解析文本"):
             if text_input:
@@ -660,3 +732,9 @@ elif page == "存储管理":
                     if style:
                         style_manager.add_style(style)
                         st.success(f"成功导入风格: {style.name}")
+                    
+                    # 把解析出的世界与人物同步进知识图谱
+                    sync_graph(world_manager, character_manager, knowledge_graph)
+                    
+                    if extract_relations_text:
+                        import_relations(parser, text_input, knowledge_graph)
